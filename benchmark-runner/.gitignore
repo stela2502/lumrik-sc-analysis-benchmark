@@ -1,0 +1,25 @@
+# Downloaded datasets
+/datasets/
+/upstream/
+
+# Container images
+/images/
+*.sif
+
+# Generated benchmark results
+/results/
+/benchmark-runner/test-results/
+/benchmark-runner/test-memory/
+
+# Rust build artifacts
+target/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Temporary files
+*.tmp
+
+/test-results/
+/test-memory/
