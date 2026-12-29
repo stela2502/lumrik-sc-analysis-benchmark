@@ -33,7 +33,7 @@ $(IMAGE): | init
 # Override individual URLs on the command line if 10x changes its paths.
 # Default paths follow the published Cell Ranger 9 web-summary naming pattern;
 # direct H5 endpoints have not been independently verified.
-$(foreach n,$(DONORS),$(eval DONOR$(n)_URL ?= https://cf.10xgenomics.com/samples/cell-exp/9.0.0/5k_Human_Donor$(n)_PBMC_3p_gem-x_5k_Human_Donor$(n)_PBMC_3p_gem-x/5k_Human_Donor$(n)_PBMC_3p_gem-x_5k_Human_Donor$(n)_PBMC_3p_gem-x_sample_filtered_feature_bc_matrix.h5))
+$(foreach n,$(DONORS),$(eval DONOR$(n)_URL ?= https://cf.10xgenomics.com/samples/cell-exp/9.0.0/5k_Human_Donor$(n)_PBMC_3p_gem-x_5k_Human_Donor$(n)_PBMC_3p_gem-x/5k_Human_Donor$(n)_PBMC_3p_gem-x_5k_Human_Donor$(n)_PBMC_3p_gem-x_count_sample_filtered_feature_bc_matrix.h5))
 
 datasets/pbmc/donor%.h5: | init
 	curl --fail --location --retry 3 --output "$@.part" "$(DONOR$*_URL)"
@@ -59,8 +59,8 @@ download: pbmc harmony
 
 verify:
 	sha256sum -c provenance/lumrik-$(LUMRIK_VERSION).sha256 provenance/donor{1,2,3,4}.sha256 provenance/harmony-figure4.sha256
-	$(APPTAINER) exec --cleanenv "$(IMAGE)" sc-analysis --version
+	$(APPTAINER) exec --cleanenv "$(IMAGE)" sc-analyse --version
 
 footprint: images
 	stat -c 'Image bytes: %s' "$(IMAGE)"
-	$(APPTAINER) exec --cleanenv "$(IMAGE)" sh -c 'p=$$(command -v sc-analysis); stat -Lc "Executable bytes: %s" "$$p"; ldd "$$p" || true'
+	$(APPTAINER) exec --cleanenv "$(IMAGE)" sh -c 'p=$$(command -v sc-analyse); stat -Lc "Executable bytes: %s" "$$p"; ldd "$$p" || true'

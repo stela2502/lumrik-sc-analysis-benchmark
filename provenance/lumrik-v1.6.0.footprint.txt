@@ -1,0 +1,5 @@
+stat -c 'Image bytes: %s' "images/lumrik-v1.6.0.sif"
+Image bytes: 214818816
+singularity exec --cleanenv "images/lumrik-v1.6.0.sif" sh -c 'p=$(command -v sc-analyse); stat -Lc "Executable bytes: %s" "$p"; ldd "$p" || true'
+Executable bytes: 15164072
+	statically linked
