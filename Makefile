@@ -14,14 +14,20 @@ RUNNER_ASSET := lumetrik-$(RUNNER_VERSION)-$(RUNNER_TARGET)
 RUNNER := bin/$(RUNNER_ASSET)
 RUNNER_CHECKSUM := provenance/$(RUNNER_ASSET).sha256
 RUNNER_RELEASE_URL ?= https://github.com/stela2502/lumetrik/releases/download/$(RUNNER_VERSION)
+# Published analysis-image release (independent of Lumrik and Lumetrik).
+ANALYSIS_ENV_VERSION ?= env-v1
+ANALYSIS_RELEASE_URL ?= https://github.com/stela2502/lumrik-sc-analysis-benchmark/releases/download/$(ANALYSIS_ENV_VERSION)
+ANALYSIS_IMAGE_BASE ?= docker://ghcr.io/stela2502/lumrik-sc-analysis-benchmark
+SCANPY_IMAGE := images/scanpy-$(ANALYSIS_ENV_VERSION).sif
+SEURAT_IMAGE := images/seurat-$(ANALYSIS_ENV_VERSION).sif
 HARMONY_REPO := https://github.com/immunogenomics/harmony2019.git
 HARMONY_DIR := datasets/harmony2019
 DONORS := 1 2 3 4
 PBMC := $(foreach n,$(DONORS),datasets/pbmc/donor$(n).h5)
 
-.PHONY: help setup init download images pbmc harmony verify footprint runner verify-runner
+.PHONY: help setup init download images pbmc harmony verify footprint runner verify-runner analysis-images verify-analysis-images analysis-footprint
 help:
-	@printf '%s\n' 'make setup      Download data, Lumrik image and profiler, then verify' 'make download   Download both published datasets' 'make images     Pull released Lumrik image' 'make runner     Download and verify the pinned static profiler' 'make verify     Check recorded checksums and executable' 'make footprint  Measure Lumrik image and executable sizes'
+	@printf '%s\n' 'make setup      Download data, Lumrik image and profiler, then verify' 'make download   Download both published datasets' 'make images     Pull released Lumrik image' 'make analysis-images  Pull tested Scanpy and Seurat images' 'make verify-analysis-images  Verify SIF checksums and tool versions' 'make analysis-footprint  Measure the two analysis image sizes' 'make runner     Download and verify the pinned static profiler' 'make verify     Check recorded checksums and executable' 'make footprint  Measure Lumrik image and executable sizes'
 
 setup: init download images runner
 	$(MAKE) verify
@@ -94,3 +100,39 @@ verify: verify-runner
 footprint: images
 	stat -c 'Image bytes: %s' "$(IMAGE)"
 	$(APPTAINER) exec --cleanenv "$(IMAGE)" sh -c 'p=$$(command -v sc-analyse); stat -Lc "Executable bytes: %s" "$$p"; ldd "$$p" || true'
+
+# Resolve release references once and pull by immutable OCI digest. The SIF
+# checksum identifies the locally converted file, not the upstream OCI image.
+analysis-images: | init
+	@for tool in scanpy seurat; do \
+	    image="images/$$tool-$(ANALYSIS_ENV_VERSION).sif"; \
+	    uri_file="provenance/$$tool-$(ANALYSIS_ENV_VERSION).uri"; \
+	    checksum="provenance/$$tool-$(ANALYSIS_ENV_VERSION).sha256"; \
+	    if [[ -f "$$image" && ( ! -f "$$checksum" || ! -f "$$uri_file" ) ]]; then echo "Missing provenance for $$image; refusing to overwrite or relabel it" >&2; exit 1; fi; \
+	    tmp=$$(mktemp -d images/.analysis.XXXXXX); trap 'rm -rf "$$tmp"' EXIT; \
+	    if [[ -f "$$uri_file" ]]; then cp "$$uri_file" "$$tmp/uri"; \
+	    else curl --fail --location --retry 3 --output "$$tmp/uri" "$(ANALYSIS_RELEASE_URL)/$$tool.uri"; fi; \
+	    uri=$$(cat "$$tmp/uri"); prefix="$(ANALYSIS_IMAGE_BASE)/$$tool@"; \
+	    [[ "$$uri" == "$$prefix"* && "$${uri#$$prefix}" =~ ^sha256:[a-f0-9]{64}$$ ]]; \
+	    if [[ -f "$$image" && -f "$$checksum" ]]; then \
+	        sha256sum --check "$$checksum"; \
+	    else \
+	        $(APPTAINER) pull "$$tmp/image.sif" "$$uri"; \
+	        hash=$$(sha256sum "$$tmp/image.sif" | cut -d' ' -f1); \
+	        printf '%s  %s\n' "$$hash" "$$image" > "$$tmp/checksum"; \
+	        if [[ -f "$$checksum" ]]; then cmp "$$checksum" "$$tmp/checksum"; fi; \
+	        mv "$$tmp/image.sif" "$$image"; \
+	        if [[ ! -f "$$checksum" ]]; then mv "$$tmp/checksum" "$$checksum"; fi; \
+	    fi; \
+	    if [[ ! -f "$$uri_file" ]]; then mv "$$tmp/uri" "$$uri_file"; fi; \
+	    rm -rf "$$tmp"; trap - EXIT; \
+	done
+	$(MAKE) verify-analysis-images
+
+verify-analysis-images:
+	sha256sum --check provenance/scanpy-$(ANALYSIS_ENV_VERSION).sha256 provenance/seurat-$(ANALYSIS_ENV_VERSION).sha256
+	$(APPTAINER) exec --cleanenv "$(SCANPY_IMAGE)" python -c 'import importlib.metadata as m; print("Scanpy", m.version("scanpy"))'
+	$(APPTAINER) exec --cleanenv "$(SEURAT_IMAGE)" Rscript --vanilla -e 'cat("Seurat", as.character(packageVersion("Seurat")), "\n")'
+
+analysis-footprint: verify-analysis-images
+	stat -c '%n: %s bytes' "$(SCANPY_IMAGE)" "$(SEURAT_IMAGE)"

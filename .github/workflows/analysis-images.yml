@@ -1,0 +1,89 @@
+name: Benchmark analysis images
+
+on:
+  push:
+    branches: [main]
+    tags: ['env-v*']
+    paths:
+      - 'containers/**'
+      - '.github/workflows/analysis-images.yml'
+  pull_request:
+    paths:
+      - 'containers/**'
+      - '.github/workflows/analysis-images.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: analysis-images-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Set image references
+        shell: bash
+        run: |
+          echo "IMAGE_BASE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+          tag=ci-${GITHUB_SHA}
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            tag="$GITHUB_REF_NAME"
+          fi
+          echo "IMAGE_TAG=$tag" >> "$GITHUB_ENV"
+      - name: Build and test Scanpy and Seurat
+        shell: bash
+        run: |
+          mkdir -p build-provenance
+          for tool in scanpy seurat; do
+            ref="$IMAGE_BASE/$tool:$IMAGE_TAG"
+            docker build --pull --platform linux/amd64 \
+              --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --label "org.opencontainers.image.version=$IMAGE_TAG" \
+              --tag "$ref" "containers/$tool"
+            docker image inspect "$ref" > "build-provenance/$tool.image.json"
+          done
+          docker run --rm --entrypoint python -e NUMBA_NUM_THREADS=2 "$IMAGE_BASE/scanpy:$IMAGE_TAG" /opt/benchmark/smoke.py
+          docker run --rm --entrypoint Rscript "$IMAGE_BASE/seurat:$IMAGE_TAG" --vanilla /opt/benchmark/smoke.R
+          {
+            docker run --rm --entrypoint python "$IMAGE_BASE/scanpy:$IMAGE_TAG" --version
+            docker run --rm --entrypoint python "$IMAGE_BASE/scanpy:$IMAGE_TAG" -m pip freeze --all
+          } > build-provenance/scanpy.packages.txt
+          {
+            docker run --rm --entrypoint Rscript "$IMAGE_BASE/seurat:$IMAGE_TAG" --vanilla -e 'print(R.version.string); p <- installed.packages(); print(p[,c("Package","Version")], quote=FALSE)'
+            docker run --rm --entrypoint dpkg-query "$IMAGE_BASE/seurat:$IMAGE_TAG" -W
+          } > build-provenance/seurat.packages.txt
+          printf '%s\n' "$GITHUB_SHA" > build-provenance/source.commit
+      - name: Publish the tested images and their immutable references
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/env-v')
+        shell: bash
+        run: |
+          if gh release view "$IMAGE_TAG" >/dev/null 2>&1; then
+            echo "Release $IMAGE_TAG already exists; choose a fresh tag." >&2
+            exit 1
+          fi
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for tool in scanpy seurat; do
+            ref="$IMAGE_BASE/$tool:$IMAGE_TAG"
+            docker push "$ref" | tee "build-provenance/$tool.push.log"
+            digest=$(awk '/digest: sha256:/ {for(i=1;i<=NF;i++) if($i=="digest:") print $(i+1)}' "build-provenance/$tool.push.log" | tail -n 1)
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            printf 'docker://%s/%s@%s\n' "$IMAGE_BASE" "$tool" "$digest" > "build-provenance/$tool.uri"
+          done
+          gh release create "$IMAGE_TAG" --verify-tag --title "Analysis environments $IMAGE_TAG" \
+            --notes "Tested Linux amd64 Scanpy and Seurat images; use the digest-pinned .uri assets." \
+            build-provenance/*
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: analysis-image-provenance
+          path: build-provenance/
+          if-no-files-found: error
