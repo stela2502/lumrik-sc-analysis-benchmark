@@ -6,22 +6,30 @@ APPTAINER ?= apptainer
 LUMRIK_VERSION ?= v1.6.0
 LUMRIK_URI ?= docker://ghcr.io/stela2502/lumrik:$(LUMRIK_VERSION)
 IMAGE := images/lumrik-$(LUMRIK_VERSION).sif
+# Versioned static profiler for Linux (Indigo and analysis containers).
+RUNNER_VERSION ?= v0.1.0
+RUNNER_ARCH ?= $(shell uname -m)
+RUNNER_TARGET := $(RUNNER_ARCH)-unknown-linux-musl
+RUNNER_ASSET := lumetrik-$(RUNNER_VERSION)-$(RUNNER_TARGET)
+RUNNER := bin/$(RUNNER_ASSET)
+RUNNER_CHECKSUM := provenance/$(RUNNER_ASSET).sha256
+RUNNER_RELEASE_URL ?= https://github.com/stela2502/lumetrik/releases/download/$(RUNNER_VERSION)
 HARMONY_REPO := https://github.com/immunogenomics/harmony2019.git
 HARMONY_DIR := datasets/harmony2019
 DONORS := 1 2 3 4
 PBMC := $(foreach n,$(DONORS),datasets/pbmc/donor$(n).h5)
 
-.PHONY: help setup init download images pbmc harmony verify footprint
+.PHONY: help setup init download images pbmc harmony verify footprint runner verify-runner
 help:
-	@printf '%s\n' 'make setup      Download data and Lumrik image, then verify' 'make download   Download both published datasets' 'make images     Pull released Lumrik image' 'make verify     Check recorded checksums and executable' 'make footprint  Measure Lumrik image and executable sizes'
+	@printf '%s\n' 'make setup      Download data, Lumrik image and profiler, then verify' 'make download   Download both published datasets' 'make images     Pull released Lumrik image' 'make runner     Download and verify the pinned static profiler' 'make verify     Check recorded checksums and executable' 'make footprint  Measure Lumrik image and executable sizes'
 
-setup: init download images
+setup: init download images runner
 	$(MAKE) verify
 
 init:
-	@mkdir -p images datasets/pbmc provenance results workflows
+	@mkdir -p images datasets/pbmc provenance results workflows bin
 	@touch .gitignore
-	@for p in /images/ /datasets/ /results/; do grep -Fxq "$$p" .gitignore || echo "$$p" >> .gitignore; done
+	@for p in /images/ /datasets/ /results/ /bin/; do grep -Fxq "$$p" .gitignore || echo "$$p" >> .gitignore; done
 
 images: $(IMAGE)
 $(IMAGE): | init
@@ -57,7 +65,29 @@ harmony: | init
 
 download: pbmc harmony
 
-verify:
+# The release checksum is retained in provenance; never silently replace it.
+runner: | init
+	@case "$(RUNNER_ARCH)" in x86_64|aarch64) ;; *) echo "Unsupported Linux runner architecture: $(RUNNER_ARCH)" >&2; exit 1;; esac
+	@if [[ ! -f "$(RUNNER)" || ! -f "$(RUNNER_CHECKSUM)" ]]; then \
+	    tmp=$$(mktemp -d bin/.runner.XXXXXX); trap 'rm -rf "$$tmp"' EXIT; \
+	    curl --fail --location --retry 3 --output "$$tmp/$(RUNNER_ASSET)" "$(RUNNER_RELEASE_URL)/$(RUNNER_ASSET)"; \
+	    curl --fail --location --retry 3 --output "$$tmp/$(RUNNER_ASSET).sha256" "$(RUNNER_RELEASE_URL)/$(RUNNER_ASSET).sha256"; \
+	    awk -v asset="$(RUNNER_ASSET)" 'NF == 2 && $$2 == asset && length($$1) == 64 && $$1 ~ /^[a-f0-9]+$$/ { ok++ } END { exit !(NR == 1 && ok == 1) }' "$$tmp/$(RUNNER_ASSET).sha256"; \
+	    if [[ -f "$(RUNNER_CHECKSUM)" ]]; then cmp "$(RUNNER_CHECKSUM)" "$$tmp/$(RUNNER_ASSET).sha256"; fi; \
+	    (cd "$$tmp" && sha256sum --check "$(RUNNER_ASSET).sha256"); \
+	    chmod 755 "$$tmp/$(RUNNER_ASSET)"; \
+	    [[ "$$("$$tmp/$(RUNNER_ASSET)" --version)" == "lumetrik $(patsubst v%,%,$(RUNNER_VERSION))" ]]; \
+	    mv "$$tmp/$(RUNNER_ASSET)" "$(RUNNER)"; \
+	    if [[ ! -f "$(RUNNER_CHECKSUM)" ]]; then mv "$$tmp/$(RUNNER_ASSET).sha256" "$(RUNNER_CHECKSUM)"; fi; \
+	fi
+	$(MAKE) verify-runner
+
+verify-runner:
+	cd bin && sha256sum --check "../$(RUNNER_CHECKSUM)"
+	@test "$$("$(RUNNER)" --version)" = "lumetrik $(patsubst v%,%,$(RUNNER_VERSION))"
+	"$(RUNNER)" --version
+
+verify: verify-runner
 	sha256sum -c provenance/lumrik-$(LUMRIK_VERSION).sha256 provenance/donor{1,2,3,4}.sha256 provenance/harmony-figure4.sha256
 	$(APPTAINER) exec --cleanenv "$(IMAGE)" sc-analyse --version
 
